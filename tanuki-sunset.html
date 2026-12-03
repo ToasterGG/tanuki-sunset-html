@@ -797,17 +797,35 @@ UnityLoader.instantiateInlinePayload = function (e, A) {
     },
     /* keys are the original build filenames, i.e. exactly what the stock
        resolveBuildUrl() produces for Game.json's urls */
-    keys = ["WebGL.wasm.code.unityweb", "WebGL.wasm.framework.unityweb", "WebGL.data.unityweb"];
+    keys = ["WebGL.wasm.code.unityweb", "WebGL.wasm.framework.unityweb", "WebGL.data.unityweb"],
+    /* the base64 sources are the single largest allocation in the page (70 MiB
+       of characters plus their UTF-16 backing store). Decode them one at a
+       time and drop the source immediately: keeping all three alive alongside
+       their inflated copies cost ~670 MiB of RSS before Unity even allocated
+       its 256 MB wasm heap, which is enough to OOM a renderer and leave a
+       blank frame with no error. */
+    release = function (key) {
+      try {
+        A[key] = null;
+      } catch (err) {
+        /* ignore */
+      }
+    };
 
   keys.forEach(function (key) {
     if (!A[key]) return;
     report(key, 0.001);
     /* decode is synchronous; inflating is the asynchronous half */
+    var source = A[key];
     var promise = (ready[key] = new Promise(function (resolve) {
-      resolve(decodeB64(A[key]));
+      resolve(decodeB64(source));
+      source = null;
+      release(key);
     }).then(gunzip));
     promise.then(
       function (raw) {
+        source = null;
+        release(key);
         A[key] = raw;
         /* same shape a finished XHR download leaves behind */
         e.buildDownloadProgress[key].finished = !0;
@@ -834,7 +852,19 @@ UnityLoader.instantiateInlinePayload = function (e, A) {
     }, {});
   });
 
-  return Promise.all(keys.filter(function (k) { return A[k]; }).map(function (k) { return ready[k]; }));
+  var pending = Promise.all(keys.filter(function (k) { return A[k] || ready[k]; }).map(function (k) { return ready[k]; }));
+  /* once everything is inflated the base64 strings (and their backing stores)
+     are dead weight; a page-level reference would keep them alive for the
+     lifetime of the tab */
+  pending.then(
+    function () {
+      keys.forEach(release);
+    },
+    function () {
+      keys.forEach(release);
+    }
+  );
+  return pending;
 };
 
 </script>
@@ -842,10 +872,30 @@ UnityLoader.instantiateInlinePayload = function (e, A) {
 (function () {
   var GAME_JSON = {"companyName": "Squid Squad Games", "productName": "Tanuki Sunset", "dataUrl": "WebGL.data.unityweb", "wasmCodeUrl": "WebGL.wasm.code.unityweb", "wasmFrameworkUrl": "WebGL.wasm.framework.unityweb", "TOTAL_MEMORY": 268435456, "graphicsAPI": ["WebGL 2.0", "WebGL 1.0"], "webglContextAttributes": {"preserveDrawingBuffer": false}, "splashScreenStyle": "Dark", "backgroundColor": "#231F20"};
   var btn = document.getElementById("fs"), toast = document.getElementById("toast"), inst;
-  function fail(msg, detail) {
+  /* A blank page with no dialog is the worst possible failure: it looks like
+     the file simply does not open. Record every uncaught error and show the
+     toast if the game has not started within a few seconds. */
+  var started = false;
+  function show(msg, detail) {
     toast.style.display = "block";
     toast.innerHTML = "<h2>" + msg + "</h2><code>" + (detail || "") + "</code>";
   }
+  function fail(msg, detail) {
+    show(msg, detail);
+  }
+  window.addEventListener("error", function (ev) {
+    if (started) return;
+    show(
+      "The game could not start",
+      (ev && ev.message ? ev.message : "script error") +
+        (ev && ev.filename ? "  (" + ev.filename.split("/").pop() + ":" + ev.lineno + ")" : "")
+    );
+  });
+  window.addEventListener("unhandledrejection", function (ev) {
+    if (started) return;
+    var r = ev && ev.reason;
+    show("The game could not start", String((r && (r.message || r)) || "unhandled rejection"));
+  });
   btn.addEventListener("click", function () {
     if (!inst) return;
     inst.SetFullscreen(document.fullscreenElement ? 0 : 1);
@@ -903,6 +953,19 @@ UnityLoader.instantiateInlinePayload = function (e, A) {
        called the rewritten loadModule(), which decodes the payloads */
     module.postRun.push(function () { window.__tanukiRunning = true; });
     if (window.__tanukiProbe === null) window.__tanukiProbe = inst;
+    /* Unity calls postRun once the engine is up */
+    /* nothing visible after 12s? say so instead of showing a blank frame */
+    setTimeout(function () {
+      if (started) return;
+      if (toast.style.display === "block") return;
+      show(
+        "Still loading…",
+        "If this message stays here the game is stuck. Embedded payload: " +
+          (window.INLINE_ASSETS ? "present" : "MISSING") +
+          ", wasm compiled: " +
+          (window.__tanukiProbe && window.__tanukiProbe.Module && window.__tanukiProbe.Module.asm ? "yes" : "no")
+      );
+    }, 12000);
     /* surface decode failures, which otherwise only reach the console */
     setTimeout(function () {
       if (module.__inlineErrors && module.__inlineErrors.length)

@@ -302,10 +302,30 @@ font-size:14px;color:#e9e1d8;display:none}}
 (function () {{
   var GAME_JSON = {game_json};
   var btn = document.getElementById("fs"), toast = document.getElementById("toast"), inst;
-  function fail(msg, detail) {{
+  /* A blank page with no dialog is the worst possible failure: it looks like
+     the file simply does not open. Record every uncaught error and show the
+     toast if the game has not started within a few seconds. */
+  var started = false;
+  function show(msg, detail) {{
     toast.style.display = "block";
     toast.innerHTML = "<h2>" + msg + "</h2><code>" + (detail || "") + "</code>";
   }}
+  function fail(msg, detail) {{
+    show(msg, detail);
+  }}
+  window.addEventListener("error", function (ev) {{
+    if (started) return;
+    show(
+      "The game could not start",
+      (ev && ev.message ? ev.message : "script error") +
+        (ev && ev.filename ? "  (" + ev.filename.split("/").pop() + ":" + ev.lineno + ")" : "")
+    );
+  }});
+  window.addEventListener("unhandledrejection", function (ev) {{
+    if (started) return;
+    var r = ev && ev.reason;
+    show("The game could not start", String((r && (r.message || r)) || "unhandled rejection"));
+  }});
   btn.addEventListener("click", function () {{
     if (!inst) return;
     inst.SetFullscreen(document.fullscreenElement ? 0 : 1);
@@ -363,6 +383,19 @@ font-size:14px;color:#e9e1d8;display:none}}
        called the rewritten loadModule(), which decodes the payloads */
     module.postRun.push(function () {{ window.__tanukiRunning = true; }});
     if (window.__tanukiProbe === null) window.__tanukiProbe = inst;
+    /* Unity calls postRun once the engine is up */
+    /* nothing visible after 12s? say so instead of showing a blank frame */
+    setTimeout(function () {{
+      if (started) return;
+      if (toast.style.display === "block") return;
+      show(
+        "Still loading\u2026",
+        "If this message stays here the game is stuck. Embedded payload: " +
+          (window.INLINE_ASSETS ? "present" : "MISSING") +
+          ", wasm compiled: " +
+          (window.__tanukiProbe && window.__tanukiProbe.Module && window.__tanukiProbe.Module.asm ? "yes" : "no")
+      );
+    }}, 12000);
     /* surface decode failures, which otherwise only reach the console */
     setTimeout(function () {{
       if (module.__inlineErrors && module.__inlineErrors.length)
