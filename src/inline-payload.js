@@ -20,9 +20,11 @@ UnityLoader.instantiateInlinePayload = function (e, A) {
   /* the page calls this with the Module it instantiated; loadModule() calls it
      with `this`, i.e. UnityLoader itself, so fall back to the recorded module */
   e = UnityLoader.__module || e;
+  /* already decoded (or decoding) for this module: reuse it */
+  if (e.inlineReady && e.inlineReady.__started) return Promise.resolve();
   var errors = (e.__inlineErrors = []),
     /* key -> Promise<Uint8Array>; downloadJob waits on these */
-    ready = (e.inlineReady = {}),
+    ready = (e.inlineReady = { __started: true }),
     module = UnityLoader.Job, /* the stock job engine expects Module here */
     jobs = (module.Jobs = module.Jobs || {}),
     decodeB64 = function (b64) {

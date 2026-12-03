@@ -189,7 +189,11 @@ def build():
     # the stock resolveBuildUrl() produces for Game.json's urls
     game.pop("cacheControl", None)  # nothing is fetched, nothing to revalidate
 
+    # the guard makes the boot idempotent: a second loadModule() call (a stray
+    # duplicate event, an embedder re-instantiating) is ignored instead of
+    # throwing Unity's "job '...' has been already scheduled"
     boot = (
+        "if(e.__inlineBooted)return;e.__inlineBooted=!0;"
         "UnityLoader.instantiateInlinePayload(e,INLINE_ASSETS);"
         "UnityLoader.Job.schedule(e,'downloadWasmCode',[],function(i,j){"
         "i.inlineReady['WebGL.wasm.code.unityweb'].then(function(raw){j.complete(raw)})}),"
@@ -313,8 +317,17 @@ font-size:14px;color:#e9e1d8;display:none}}
                 try {{ t.status = 200; t.statusText = "OK"; }} catch (e) {{}}
                 Object.defineProperty(t, "responseText", {{ value: text, configurable: true }});
                 Object.defineProperty(t, "response", {{ value: text, configurable: true }});
-                if (xhr.dispatchEvent) xhr.dispatchEvent(new Event("load"));
-                if (typeof t.onload === "function") t.onload();
+                /* ONE notification only. dispatchEvent("load") already invokes
+                   the onload handler when it was assigned as a property, so
+                   calling t.onload() as well fired it twice -> loadModule()
+                   ran twice -> "job '...' has been already scheduled".
+                   The direct call is kept for handlers that only added a
+                   listener and never set .onload (older Safari quirks). */
+                var fired = false;
+                if (xhr.dispatchEvent) {{
+                  try {{ xhr.dispatchEvent(new Event("load")); fired = true; }} catch (e) {{}}
+                }}
+                if (!fired && typeof t.onload === "function") t.onload();
               }}, 0);
               return;
             }}
