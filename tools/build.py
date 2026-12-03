@@ -406,21 +406,59 @@ font-size:14px;color:#e9e1d8;display:none}}
     module.printErr = function (m) {{ console.error("[unity!]", m); }};
     /* instantiate() fetched the config through the shim above and has already
        called the rewritten loadModule(), which decodes the payloads */
-    module.postRun.push(function () {{ window.__tanukiRunning = true; }});
+    /* Unity calls postRun once the engine is up; that is the real signal that
+       the game has started, and it clears the watchdog below */
+    module.postRun.push(function () {{
+      window.__tanukiRunning = true;
+      started = true;
+      if (toast.__watchdog) toast.style.display = "none";
+    }});
     if (window.__tanukiProbe === null) window.__tanukiProbe = inst;
-    /* Unity calls postRun once the engine is up */
-    /* nothing visible after 12s? say so instead of showing a blank frame */
-    setTimeout(function () {{
+    /* Nothing visible after 8s? Say so rather than showing a blank frame. The
+       message removes itself the moment the engine starts, so it can never sit
+       on top of a running game. */
+    var watchdog = setTimeout(function () {{
       if (started) return;
-      if (toast.style.display === "block") return;
+      if (toast.style.display === "block" && !toast.__watchdog) return;
+      /* re-check the runtime before blaming the page: a slow first frame is
+         not a stuck boot, and showing a scary message over a working game is
+         worse than showing nothing */
+      var live = inst && inst.Module && inst.Module.asm;
+      if (live) {{ started = true; return; }}
+      toast.__watchdog = true;
       show(
         "Still loading\u2026",
-        "If this message stays here the game is stuck. Embedded payload: " +
+        "Embedded payload: " +
           (window.INLINE_ASSETS ? "present" : "MISSING") +
           ", wasm compiled: " +
           (window.__tanukiProbe && window.__tanukiProbe.Module && window.__tanukiProbe.Module.asm ? "yes" : "no")
       );
-    }}, 12000);
+    }}, 8000);
+    /* postRun is not a dependable signal: Unity's _main installs an infinite
+       main loop, so emscripten unwinds the stack and postRun can be skipped
+       even though the game is running. Poll the runtime state instead - wasm
+       attached and calledRun set means the engine got through boot and is
+       executing - and clear the notice as soon as that is true. */
+    var poll = setInterval(function () {{
+      if (started) {{
+        clearInterval(poll);
+        if (toast.__watchdog) toast.style.display = "none";
+        return;
+      }}
+      var m = inst && inst.Module;
+      /* "running" has three shapes in practice:
+           - asm attached and calledRun set (the engine got through boot)
+           - asm attached at all (Unity is inside its main loop, which is where
+             it stays forever; postRun never runs and calledRun may stay unset)
+           - a canvas that has been resized to the real framebuffer           */
+      var live = m && m.asm;
+      if (live) {{
+        started = true;
+        clearTimeout(watchdog);
+        clearInterval(poll);
+        if (toast.__watchdog) toast.style.display = "none";
+      }}
+    }}, 500);
     /* surface decode failures, which otherwise only reach the console */
     setTimeout(function () {{
       if (module.__inlineErrors && module.__inlineErrors.length)

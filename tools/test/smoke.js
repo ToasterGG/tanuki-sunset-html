@@ -782,6 +782,16 @@ const pipeline = {};
   if (alerts.length) fail("error dialog(s): " + alerts.join(" | "));
   if (!pipeline.wasmCompiled) fail("wasm payload was never compiled");
 
+  /* The "Still loading" watchdog must never latch on a working game: it once
+     showed over a fully playable game because postRun is skipped when Unity
+     enters its main loop, so nothing ever cleared the notice. */
+  {
+    const toast = sandbox.document.getElementById("toast");
+    log("watchdog toast: display=" + JSON.stringify(toast.style.display) + " shown=" + !!toast.__watchdog);
+    if (toast.__watchdog && toast.style.display === "block")
+      fail("the 'Still loading' notice is still on screen although the engine booted");
+  }
+
   /* the invariants the browser needs; the old harness asserted neither */
   const A = sandbox.__audit || {};
   log("runDependency adds:", JSON.stringify(A.adds || {}), "| removes:", JSON.stringify(A.removes || {}));
