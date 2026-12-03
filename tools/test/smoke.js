@@ -681,8 +681,29 @@ const pipeline = {};
     const origLoadModule = UL.loadModule;
     sandbox.__loadModuleCalls = 0;
     sandbox.__loadModuleExpected = 1;
-    UL.loadModule = function () {
+    UL.loadModule = function (mod) {
       sandbox.__loadModuleCalls++;
+      if (mod && !mod.__audited) {
+        mod.__audited = true;
+        sandbox.__audit = { adds: {}, removes: {}, min: undefined, asmAtFirstRun: undefined, ran: 0 };
+        const A = sandbox.__audit;
+        const add = mod.addRunDependency, rem = mod.removeRunDependency;
+        mod.addRunDependency = function (id) { A.adds[id] = (A.adds[id] || 0) + 1; return add.apply(this, arguments); };
+        mod.removeRunDependency = function (id) { A.removes[id] = (A.removes[id] || 0) + 1; return rem.apply(this, arguments); };
+        mod.monitorRunDependencies = function (n) {
+          if (A.min === undefined || n < A.min) A.min = n;
+        };
+        const dr = mod.calledRun;
+        let real = !!dr;
+        Object.defineProperty(mod, "calledRun", {
+          configurable: true, enumerable: true,
+          get() { return real; },
+          set(v) {
+            if (v && A.asmAtFirstRun === undefined) A.asmAtFirstRun = !!mod.asm;
+            real = v;
+          },
+        });
+      }
       return origLoadModule.apply(this, arguments);
     };
   }
@@ -735,6 +756,23 @@ const pipeline = {};
   if (networkMisses.length) fail("unexpected network request(s): " + networkMisses.join(", "));
   if (alerts.length) fail("error dialog(s): " + alerts.join(" | "));
   if (!pipeline.wasmCompiled) fail("wasm payload was never compiled");
+
+  /* the invariants the browser needs; the old harness asserted neither */
+  const A = sandbox.__audit || {};
+  log("runDependency adds:", JSON.stringify(A.adds || {}), "| removes:", JSON.stringify(A.removes || {}));
+  log("lowest runDependency count:", A.min, "| asm attached when run() fired:", A.asmAtFirstRun);
+  for (const id of new Set([...Object.keys(A.adds || {}), ...Object.keys(A.removes || {})])) {
+    const a = (A.adds || {})[id] || 0, r = (A.removes || {})[id] || 0;
+    if (r > a)
+      fail(
+        'removeRunDependency("' + id + '") called ' + r + "x but addRunDependency(\"" + id +
+        '") only ' + a + "x - the counter goes negative and run() executes the wasm " +
+        'global constructors against an unset Module["asm"] (the real-browser failure)'
+      );
+  }
+  if (A.min !== undefined && A.min < 0) fail("runDependency counter went negative (" + A.min + ")");
+  if (A.asmAtFirstRun === false)
+    fail('run() fired before wasm was attached - Module["asm"] would be undefined in the global constructors');
   const missing = need.filter((j) => !pipeline.jobs.includes(j));
   if (missing.length) fail("pipeline jobs did not complete: " + missing.join(", "));
 

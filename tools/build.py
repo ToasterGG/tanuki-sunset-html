@@ -189,35 +189,49 @@ def build():
     # the stock resolveBuildUrl() produces for Game.json's urls
     game.pop("cacheControl", None)  # nothing is fetched, nothing to revalidate
 
-    # the guard makes the boot idempotent: a second loadModule() call (a stray
-    # duplicate event, an embedder re-instantiating) is ignored instead of
-    # throwing Unity's "job '...' has been already scheduled"
+    # This mirrors the stock loadModule() exactly, including *when* the data job
+    # is scheduled: from a preRun hook, pushed before the runtime is allowed to
+    # run.
+    #
+    # Placement matters twice over:
+    #
+    #  1. addRunDependency("processDataJob") must be paired with the
+    #     removeRunDependency() at the end of processDataJob. Without the pair
+    #     the counter drops through 1 -> 0, run() fires early and the wasm
+    #     global constructors dereference a Module["asm"] that the async
+    #     instantiation has not attached yet:
+    #       TypeError: undefined is not an object (evaluating
+    #       'Module["asm"]["__GLOBAL__sub_I_..."].apply')
+    #
+    #  2. The hook must exist *before* the framework script is evaluated. The
+    #     framework snapshots Module into moduleOverrides (which copies the
+    #     preRun array by reference), then does Module["preRun"]=[] and finally
+    #     restores moduleOverrides - so anything pushed to preRun after that
+    #     snapshot but before the framework runs is discarded. In stock Unity
+    #     this never bites: instantiate() runs loadModule() and the framework
+    #     is only loaded later, by processWasmFrameworkJob. So the data job is
+    #     scheduled from inside processWasmFrameworkJob's callback here too.
+    #
+    # The guard keeps the boot idempotent: a second loadModule() call (stray
+    # duplicate event, embedder re-instantiating) is ignored rather than
+    # throwing Unity's "job '...' has been already scheduled".
     boot = (
         "if(e.__inlineBooted)return;e.__inlineBooted=!0;"
         "UnityLoader.instantiateInlinePayload(e,INLINE_ASSETS);"
         "UnityLoader.Job.schedule(e,'downloadWasmCode',[],function(i,j){"
         "i.inlineReady['WebGL.wasm.code.unityweb'].then(function(raw){j.complete(raw)})}),"
-        "UnityLoader.Job.schedule(e,'downloadWasmFramework',[],function(i,j){"
-        "i.inlineReady['WebGL.wasm.framework.unityweb'].then(function(raw){j.complete(raw)})}),"
         "UnityLoader.Job.schedule(e,'processWasmCode',['downloadWasmCode'],"
         "UnityLoader.processWasmCodeJob),"
-        "UnityLoader.Job.schedule(e,'processWasmFramework',"
-        "['downloadWasmFramework','processWasmCode'],"
-        "UnityLoader.processWasmFrameworkJob),"
-        "UnityLoader.Job.schedule(e,'downloadData',[],function(i,j){"
-        "i.inlineReady['WebGL.data.unityweb'].then(function(raw){j.complete(raw)})}),"
+        "UnityLoader.Job.schedule(e,'downloadWasmFramework',[],function(i,j){"
+        "i.inlineReady['WebGL.wasm.framework.unityweb'].then(function(raw){j.complete(raw)})}),"
         "UnityLoader.Job.schedule(e,'setupIndexedDB',[],UnityLoader.setupIndexedDBJob),"
-        # data files are unpacked into the FS the runtime sets up, so gate on the
-        # framework too: with the synchronous gzip fallback the downloads finish
-        # instantly and would otherwise race ahead of the runtime
-        "UnityLoader.Job.schedule(e,'processData',"
-        "['downloadData','setupIndexedDB','processWasmFramework'],"
-        "UnityLoader.processDataJob)"
+        "UnityLoader.Job.schedule(e,'processWasmFramework',"
+        "['downloadWasmFramework','processWasmCode','setupIndexedDB'],"
+        "UnityLoader.processWasmFrameworkJobWithDataJob);"
     )
 
-
-    # `boot` replaces the stock loadModule() body: the embedded payload jobs are
-    # scheduled here so Unity's own decompressors and unpackers do the work.
+    # `boot` replaces the stock loadModule() body: the payload jobs are scheduled
+    # here so Unity's own decompressors and unpackers do the work.
     loader = replace_load_module(loader, boot)
     # The injector is plain top-level code and is appended after the object
     # literal: the loader file is parsed as a whole before any of it executes.
