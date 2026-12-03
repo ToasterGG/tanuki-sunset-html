@@ -73,7 +73,19 @@ IndexedDB emulation layer, and asserts:
 * no network request is made (the config is served from memory);
 * the wasm compiles, `processData` unpacks the 57 MB bundle into emscripten's FS,
   and every loader job completes;
+* the runtime's run-dependency counter never goes negative, and `Module["asm"]`
+  is attached before `run()` executes the wasm global constructors;
 * the Unity runtime is initialised (`Module.calledRun`).
+
+The last two guards exist because both only failed in a real browser:
+`processDataJob` ends with `removeRunDependency("processDataJob")`, so the matching
+`addRunDependency()` has to happen first, otherwise the counter goes negative,
+`run()` fires before the asynchronous wasm instantiation attaches `Module["asm"]`,
+and the engine dies with `undefined is not an object (evaluating 'Module["asm"]...')`.
+The data job is therefore scheduled from a `preRun` hook pushed after the framework
+script loads - the same point the stock `loadModule()` uses, and the only point that
+works, because the framework snapshots `Module` into `moduleOverrides` and resets
+`Module["preRun"]` while it initialises.
 
 The stub WebGL layer cannot render, so the engine's `main()` stops inside it —
 that is a harness limitation, not the build's. Everything up to that point is

@@ -16,6 +16,43 @@
  * browser they arrive as: base64 -> Uint8Array -> DecompressionStream("gzip"),
  * and Unity then consumes the uncompressed bytes directly.
  */
+/*
+ * processWasmFrameworkJob, plus the data-unpack job scheduled from a preRun
+ * hook - exactly where the stock loadModule() puts it.
+ *
+ * Why a preRun hook at all: processDataJob ends by calling
+ * removeRunDependency("processDataJob"), so a matching addRunDependency() has
+ * to run first or the runtime's dependency counter goes negative, run() fires
+ * early, and the wasm global constructors execute against an unset
+ * Module["asm"] ("undefined is not an object (evaluating 'Module["asm"]...')").
+ *
+ * Why *after* the framework loads, not in loadModule: the framework snapshots
+ * Module into moduleOverrides (copying preRun by reference), then assigns
+ * Module["preRun"]=[] and finally restores the snapshot. Any hook pushed in
+ * between the snapshot and the framework's evaluation is thrown away. Stock
+ * Unity never sees this because its instantiate() calls loadModule() first and
+ * loads the framework afterwards, so this is the faithful equivalent.
+ */
+UnityLoader.processWasmFrameworkJobWithDataJob = function (e, job) {
+  UnityLoader.processWasmFrameworkJob.call(UnityLoader.Job, e, {
+    complete: function () {
+      UnityLoader.Job.schedule(e, 'downloadData', [], function (inst, djob) {
+        e.inlineReady['WebGL.data.unityweb'].then(
+          function (raw) {
+            djob.complete(raw);
+          },
+          function () {
+            djob.complete(new Uint8Array(0));
+          }
+        );
+      });
+      e.addRunDependency('processDataJob');
+      UnityLoader.Job.schedule(e, 'processData', ['downloadData'], UnityLoader.processDataJob);
+      job.complete();
+    },
+  });
+};
+
 UnityLoader.instantiateInlinePayload = function (e, A) {
   /* the page calls this with the Module it instantiated; loadModule() calls it
      with `this`, i.e. UnityLoader itself, so fall back to the recorded module */
