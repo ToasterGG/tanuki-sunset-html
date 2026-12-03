@@ -435,12 +435,40 @@ class HeadlessXHR {
     (this._listeners[type] = this._listeners[type] || []).push(fn);
   }
   removeEventListener() {}
+  /* Browsers implement .onload as an event-handler attribute: assigning it is
+     equivalent to addEventListener("load", fn). The harness used to call
+     .onload directly *and* dispatch, which hid a double-fire bug that broke
+     the real page, so model the browser exactly. */
+  set onload(fn) {
+    if (this._onloadAttr) this.removeEventListener("load", this._onloadAttr);
+    this._onloadAttr = fn;
+    if (typeof fn === "function") this.addEventListener("load", fn);
+  }
+  get onload() {
+    return this._onloadAttr;
+  }
+  set onerror(fn) {
+    if (this._onerrorAttr) this.removeEventListener("error", this._onerrorAttr);
+    this._onerrorAttr = fn;
+    if (typeof fn === "function") this.addEventListener("error", fn);
+  }
+  get onerror() {
+    return this._onerrorAttr;
+  }
+  /* count how many times a "load" notification reaches the page */
+  dispatchEvent(ev) {
+    const type = ev && ev.type ? ev.type : "load";
+    this._dispatchCount = this._dispatchCount || {};
+    this._dispatchCount[type] = (this._dispatchCount[type] || 0) + 1;
+    this._fire(type, {});
+    return true;
+  }
   abort() {}
   _fire(type, extra) {
     const ev = Object.assign({ type, target: this, lengthComputable: true, total: 1, loaded: 1 }, extra);
+    /* .onload is registered as a listener by the setter above, so the listener
+       loop already covers it - exactly like a browser */
     (this._listeners[type] || []).forEach((f) => f.call(this, ev));
-    const handler = this["on" + type];
-    if (typeof handler === "function") handler.call(this, ev);
   }
   send() {
     const simulated = typeof sandbox.__xhrMock === "object" && sandbox.__xhrMock.simulated && sandbox.__xhrMock.simulated();
@@ -643,6 +671,21 @@ const pipeline = {};
   vm.runInContext(scripts[1], ctx, { filename: "unity-progress.js" });
   vm.runInContext(scripts[2], ctx, { filename: "unity-loader.js" });
   if (typeof sandbox.UnityLoader !== "object") fail("UnityLoader did not load");
+  /* Regression guard: the page's WebGL.json shim must notify the loader exactly
+     once. Firing both dispatchEvent("load") and xhr.onload() ran loadModule()
+     twice, and Unity's duplicate-job guard then aborted the whole boot with
+     "job 'WebGL.wasm.code.unityweb' has been already scheduled" - a failure
+     that only showed up in a real browser. */
+  {
+    const UL = sandbox.UnityLoader;
+    const origLoadModule = UL.loadModule;
+    sandbox.__loadModuleCalls = 0;
+    sandbox.__loadModuleExpected = 1;
+    UL.loadModule = function () {
+      sandbox.__loadModuleCalls++;
+      return origLoadModule.apply(this, arguments);
+    };
+  }
   capturePopups();
   /* test hook: the page keeps the live instance to itself, so rebuild the same
      arguments it passes to UnityLoader.instantiate() and expose the module */
@@ -665,6 +708,18 @@ const pipeline = {};
   const inst = sandbox.__tanukiInstance || sandbox.__tanukiProbe;
   const module = (inst && inst.Module) || sandbox.__tanukiProbe || sandbox.UnityLoader.__module;
   log("instance:", !!inst, "| module:", !!module, "| postRun:", !!sandbox.__tanukiRunning);
+  log(
+    "loadModule() invocations:",
+    sandbox.__loadModuleCalls,
+    "(must be exactly " + (sandbox.__loadModuleExpected || 1) + ")"
+  );
+  if (sandbox.__loadModuleCalls !== (sandbox.__loadModuleExpected || 1))
+    fail(
+      "loadModule() ran " +
+        sandbox.__loadModuleCalls +
+        " times - the WebGL.json shim is double-firing its load event, which Unity reports as " +
+        "\"job '...' has been already scheduled\""
+    );
   log("alerts:", alerts.length, alerts.map((a) => String(a).slice(0, 140)));
   log("network misses:", networkMisses.length ? networkMisses : "none");
 
