@@ -34,7 +34,6 @@ OUT = os.path.join(ROOT, "tanuki-sunset.html")
 UPSTREAM = "https://github.com/Jokarcana/Tanuki-Sunset.git"
 
 GZ_LEVEL = 9
-SLICE = 120 * 1024  # base64 chunk width in the HTML source (readability + diffs)
 
 BUILD = "Build"
 TEMPLATE = "TemplateData"
@@ -111,23 +110,41 @@ def recompress_gzip(name, src_path):
     return out
 
 
-def b64_slices(data, indent="      "):
-    """base64 with line breaks, emitted as joined string literals."""
-    encoded = base64.b64encode(data).decode("ascii")
-    parts = [encoded[i : i + SLICE] for i in range(0, len(encoded), SLICE)]
-    return ('"\n' + indent + '+"').join(parts)
+def payload_script(value):
+    """Escape a payload for an inert <script type="text/plain"> block.
+
+    The base64 lives in element *text*, not in JavaScript source. The HTML
+    parser hands it over as a plain string, so no 70 MB string literal ever has
+    to be tokenised, compiled or optimised: a single giant JS statement was the
+    most memory-hungry possible representation, and it had to be fully parsed
+    before the first line of the page could run.
+    """
+    return value.replace("</script", "<\\/script")
 
 
 def inline_assets_js(assets):
+    """Everything except the payload bytes, which go in inert HTML blocks."""
     chunks = ["var INLINE_ASSETS={"]
     for key, (kind, data) in assets.items():
-        prop = json.dumps(key)  # filenames contain dots, so always quote keys
-        if kind == "text":
-            chunks.append(f"{prop}:{json.dumps(data)},")
-        else:
-            chunks.append(f'{prop}:"{b64_slices(data)}",')
+        if kind != "text":
+            continue  # emitted separately, see payload_blocks()
+        chunks.append(f"{json.dumps(key)}:{json.dumps(data)},")
     chunks.append("};")
     return "\n".join(chunks)
+
+
+def payload_blocks(assets):
+    """Emit `<script type="text/plain" id="payload-...">` blocks."""
+    out = []
+    for i, (key, (kind, data)) in enumerate(assets.items()):
+        if kind == "text":
+            continue
+        text = payload_script(base64.b64encode(data).decode("ascii"))
+        out.append(
+            f'<script type="text/plain" id="payload-{i}" data-name="{html.escape(key)}">'
+            f"{text}</script>"
+        )
+    return "\n".join(out)
 
 
 def replace_load_module(loader_src, replacement):
@@ -292,6 +309,7 @@ font-size:14px;color:#e9e1d8;display:none}}
 <script>
 {inline_assets_js(assets)}
 </script>
+{payload_blocks(assets)}
 <script>
 {assets["_progress"][1]}
 </script>
@@ -338,6 +356,13 @@ font-size:14px;color:#e9e1d8;display:none}}
   try {{
     /* Serve the game config from memory instead of fetching it. Nothing else
        in this build performs a request: the payloads are already inlined. */
+    /* Collect the base64 payloads from their inert text blocks. Nothing here
+       is JavaScript source, so the HTML parser has already handed the bytes
+       over as plain strings and no giant statement was ever compiled. */
+    var blocks = document.querySelectorAll('script[type="text/plain"][data-name]');
+    for (var bi = 0; bi < blocks.length; bi++) {{
+      INLINE_ASSETS[blocks[bi].getAttribute("data-name")] = blocks[bi].textContent;
+    }}
     var RealXHR = window.XMLHttpRequest;
     window.XMLHttpRequest = function () {{
       var xhr = new RealXHR(), url = "";
