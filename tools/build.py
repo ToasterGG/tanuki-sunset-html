@@ -191,6 +191,9 @@ def build():
     with open(os.path.join(VENDOR, TEMPLATE, "UnityProgress.js"), encoding="utf-8") as fh:
         assets["_progress"] = ("text", fh.read())
 
+    with open(os.path.join(ROOT, "src", "touch-controls.js"), encoding="utf-8") as fh:
+        assets["_touch"] = ("text", fh.read())
+
     with open(os.path.join(VENDOR, BUILD, "UnityLoader.js"), encoding="utf-8") as fh:
         loader = fh.read()
 
@@ -312,6 +315,9 @@ font-size:14px;color:#e9e1d8;display:none}}
 {payload_blocks(assets)}
 <script>
 {assets["_progress"][1]}
+</script>
+<script>
+{assets["_touch"][1]}
 </script>
 <script>
 {loader}

@@ -53,6 +53,23 @@ and controls are identical to the itch.io build.
 | fudge we rejected | recompressing with brotli would save ~7 MB, but Chrome (still, in 2026) does not implement `DecompressionStream("brotli")` |
 | fudge we rejected | embedding raw bytes via `Uint8Array` literals is ~10 % bigger and parses far slower |
 
+## Touch controls
+
+The page ships on-screen pads for phones and tablets, themed to match the
+game's dark splashes and warm sunset accent:
+
+- **steering** pad (left) and **throttle** pad (right), each a pair of buttons
+- **drag** a pad anywhere; **drag its corner grip** to resize the buttons
+- layout and size are remembered in `localStorage`
+- **Touch controls** button in the bottom bar hides/shows them
+- buttons dispatch real `KeyboardEvent`s (`ArrowLeft`/`Right`/`Up`/`Down`, with
+  the legacy `keyCode` fields Unity reads), so no engine hooks are involved
+
+`node tools/test/touch.js` verifies this in jsdom: that each button emits the
+right key events on both `document` and `window` (the propagation path Unity
+listens on), that pads move and resize, that the layout persists, and that the
+toggle works.
+
 ## Rebuilding
 
 ```bash

@@ -41,7 +41,19 @@ const listeners = {};
 function makeEl(tag) {
   const el = {
     tagName: (tag || "div").toUpperCase(),
-    style: {},
+    style: {
+      _v: null,
+      setProperty(k, v) {
+        this._v = this._v || {};
+        this._v[k] = v;
+      },
+      getPropertyValue(k) {
+        return (this._v && this._v[k]) || "";
+      },
+      removeProperty(k) {
+        if (this._v) delete this._v[k];
+      },
+    },
     children: [],
     className: "",
     id: "",
@@ -66,11 +78,28 @@ function makeEl(tag) {
       this.children.unshift(c);
       return c;
     },
-    setAttribute() {},
-    getAttribute() {
+    _attrs: null,
+    setAttribute(k, v) {
+      this._attrs = this._attrs || {};
+      this._attrs[k] = String(v);
+      if (k === "id") this.id = String(v);
+      if (k === "class") this.className = String(v);
+    },
+    getAttribute(k) {
+      return this._attrs && this._attrs[k] !== undefined ? this._attrs[k] : null;
+    },
+    removeAttribute(k) {
+      if (this._attrs) delete this._attrs[k];
+    },
+    closest() {
       return null;
     },
-    removeAttribute() {},
+    querySelector() {
+      return null;
+    },
+    querySelectorAll() {
+      return [];
+    },
     addEventListener(t, f) {
       (this._ev = this._ev || {})[t] = (this._ev[t] || []).concat(f);
       /* script tags fire their load hook straight away (sync-ish) */
@@ -230,6 +259,20 @@ function makeGL(kind) {
 const page = fs.readFileSync(HTML, "utf8");
 const GAME_JSON_TEXT = /var GAME_JSON = (\{[\s\S]*?\});\n/.exec(page)[1];
 const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+/* locate the blocks by content: adding a script (e.g. the touch controls) must
+   not silently shift what the harness thinks it is executing */
+/* Match against the script MINUS its string literals: the assets block embeds
+   the other scripts as text, so a naive indexOf finds them inside a string. */
+const codeOnly = (src) => src.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/'(?:[^'\\]|\\.)*'/g, "''");
+const findScript = (marker) => {
+  const i = scripts.findIndex((src) => codeOnly(src).indexOf(marker) !== -1);
+  if (i < 0) throw new Error("no script block containing " + marker);
+  return i;
+};
+const S_INLINE = findScript("var INLINE_ASSETS");
+const S_PROGRESS = findScript("function UnityProgress");
+const S_LOADER = findScript("var UnityLoader=UnityLoader||");
+const S_BOOT = findScript("var GAME_JSON =");
 /* payloads live in inert <script type="text/plain"> blocks, read at boot */
 const PAYLOAD_BLOCKS = [...page.matchAll(/<script type="text\/plain"[^>]*data-name="([^"]+)"[^>]*>([\s\S]*?)<\/script>/g)].map(
   (m) => ({ name: m[1], text: m[2] })
@@ -303,6 +346,7 @@ const sandbox = {
     visibilityState: "visible",
     title: "",
     body: makeEl("body"),
+    head: makeEl("head"),
     documentElement: makeEl("html"),
     createElement: (t) => {
       const el = makeEl(t);
@@ -689,12 +733,21 @@ const pipeline = {};
 
 (async () => {
   /* 1. payload block */
-  vm.runInContext(scripts[0], ctx, { filename: "inline-assets.js" });
+  vm.runInContext(scripts[S_INLINE], ctx, { filename: "inline-assets.js" });
   checkPayloads();
 
   /* 2. UnityProgress + loader + bootstrap, exactly as the page would */
-  vm.runInContext(scripts[1], ctx, { filename: "unity-progress.js" });
-  vm.runInContext(scripts[2], ctx, { filename: "unity-loader.js" });
+  vm.runInContext(scripts[S_PROGRESS], ctx, { filename: "unity-progress.js" });
+  const S_TOUCH = scripts.findIndex((x) => codeOnly(x).indexOf("tanuki.touch.v1") !== -1);
+  if (S_TOUCH >= 0) {
+    try {
+      vm.runInContext(scripts[S_TOUCH], ctx, { filename: "touch-controls.js" });
+      log("touch controls executed:", !!sandbox.__tanukiTouch, "| readyState:", sandbox.document.readyState);
+    } catch (e) {
+      log("TOUCH THREW:", String(e && e.message || e).slice(0, 200));
+    }
+  }
+  vm.runInContext(scripts[S_LOADER], ctx, { filename: "unity-loader.js" });
   if (typeof sandbox.UnityLoader !== "object") fail("UnityLoader did not load");
   /* Regression guard: the page's WebGL.json shim must notify the loader exactly
      once. Firing both dispatchEvent("load") and xhr.onload() ran loadModule()
@@ -736,10 +789,33 @@ const pipeline = {};
   /* test hook: the page keeps the live instance to itself, so rebuild the same
      arguments it passes to UnityLoader.instantiate() and expose the module */
   sandbox.__tanukiProbe = null; // page hands its instance back when set to null
-  const probeSrc = scripts[3];
+  const probeSrc = scripts[S_BOOT];
+  {
+    const UL = sandbox.UnityLoader;
+    const origInstantiate = UL.instantiate;
+    sandbox.__instantiateCalls = 0;
+    UL.instantiate = function () {
+      sandbox.__instantiateCalls++;
+      try {
+        const r = origInstantiate.apply(this, arguments);
+        sandbox.__instantiateOk = !!r;
+        return r;
+      } catch (e) {
+        sandbox.__instantiateErr = String(e && e.message || e);
+        throw e;
+      }
+    };
+  }
+  try {
+    log("INLINE_ASSETS before boot:", Object.keys(sandbox.INLINE_ASSETS||{}).join(","));
   vm.runInContext(probeSrc, ctx, { filename: "bootstrap.js" });
+  } catch (e) {
+    log("BOOTSTRAP THREW:", String(e && e.message || e).slice(0, 200));
+    throw e;
+  }
   sandbox.__tanukiProbe = sandbox.__tanukiProbe || sandbox.UnityLoader.__module;
   log("bootstrap executed");
+  log("instantiate calls:", sandbox.__instantiateCalls, "ok:", sandbox.__instantiateOk, "err:", sandbox.__instantiateErr || "none");
 
   /* drain macrotasks while the payloads decode and the runtime starts */
   const need = ["downloadData", "processData", "downloadWasmCode", "processWasmCode", "processWasmFramework"];
