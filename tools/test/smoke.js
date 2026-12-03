@@ -230,6 +230,10 @@ function makeGL(kind) {
 const page = fs.readFileSync(HTML, "utf8");
 const GAME_JSON_TEXT = /var GAME_JSON = (\{[\s\S]*?\});\n/.exec(page)[1];
 const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+/* payloads live in inert <script type="text/plain"> blocks, read at boot */
+const PAYLOAD_BLOCKS = [...page.matchAll(/<script type="text\/plain"[^>]*data-name="([^"]+)"[^>]*>([\s\S]*?)<\/script>/g)].map(
+  (m) => ({ name: m[1], text: m[2] })
+);
 if (scripts.length < 4) fail(`expected 4 inline scripts, found ${scripts.length}`);
 log(`html ${(page.length / 1048576).toFixed(1)} MiB, ${scripts.length} scripts: ${scripts.map((s) => s.length.toLocaleString()).join(", ")}`);
 
@@ -311,6 +315,17 @@ const sandbox = {
       return el;
     },
     querySelector: () => null,
+    /* the page collects its inert <script type="text/plain"> payload blocks at
+       boot, exactly as a browser would */
+    querySelectorAll: (sel) => {
+      if (sel.indexOf('script[type="text/plain"]') !== -1) {
+        return PAYLOAD_BLOCKS.map((b) => ({
+          getAttribute: (n) => (n === "data-name" ? b.name : null),
+          textContent: b.text,
+        }));
+      }
+      return [];
+    },
     addEventListener: (t, f) => {
       (listeners[t] = listeners[t] || []).push(f);
     },
@@ -334,6 +349,7 @@ sandbox.onerror = (msg, url, line, col, err) => {
   log("window.onerror ->", String(msg).slice(0, 400));
 };
 if (process.argv.includes("--no-decompression-stream")) delete sandbox.DecompressionStream;
+
 const ctx = vm.createContext(sandbox);
 /* tests may override the sandbox pieces before the page scripts run */
 if (typeof global.__harnessPatch === "function") global.__harnessPatch(sandbox, vm);
@@ -641,8 +657,17 @@ function sha(buf) {
 }
 
 function checkPayloads() {
-  const A = sandbox.INLINE_ASSETS;
-  if (!A) fail("INLINE_ASSETS missing");
+  /* The page now carries its payload in inert <script type="text/plain">
+     blocks and collects them into INLINE_ASSETS at boot. Emulate that with a
+     document whose querySelectorAll returns them, so the harness exercises the
+     same code path the browser does. */
+  /* At this point the page has not booted yet, so INLINE_ASSETS is still
+     empty: read the bytes straight out of the inert payload blocks, which is
+     where the document actually carries them. */
+  const A = {};
+  for (const b of PAYLOAD_BLOCKS) A[b.name] = b.text;
+  if (!Object.keys(A).length) fail("no inert payload blocks found in the document");
+  log("payload blocks found:", Object.keys(A).length);
   const pairs = [
     ["WebGL.data.unityweb", "WebGL.data.unityweb"],
     ["WebGL.wasm.code.unityweb", "WebGL.wasm.code.unityweb"],

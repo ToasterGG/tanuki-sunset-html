@@ -115,17 +115,35 @@ UnityLoader.instantiateInlinePayload = function (e, A) {
     },
     /* keys are the original build filenames, i.e. exactly what the stock
        resolveBuildUrl() produces for Game.json's urls */
-    keys = ["WebGL.wasm.code.unityweb", "WebGL.wasm.framework.unityweb", "WebGL.data.unityweb"];
+    keys = ["WebGL.wasm.code.unityweb", "WebGL.wasm.framework.unityweb", "WebGL.data.unityweb"],
+    /* the base64 sources are the single largest allocation in the page (70 MiB
+       of characters plus their UTF-16 backing store). Decode them one at a
+       time and drop the source immediately: keeping all three alive alongside
+       their inflated copies cost ~670 MiB of RSS before Unity even allocated
+       its 256 MB wasm heap, which is enough to OOM a renderer and leave a
+       blank frame with no error. */
+    release = function (key) {
+      try {
+        A[key] = null;
+      } catch (err) {
+        /* ignore */
+      }
+    };
 
   keys.forEach(function (key) {
     if (!A[key]) return;
     report(key, 0.001);
     /* decode is synchronous; inflating is the asynchronous half */
+    var source = A[key];
     var promise = (ready[key] = new Promise(function (resolve) {
-      resolve(decodeB64(A[key]));
+      resolve(decodeB64(source));
+      source = null;
+      release(key);
     }).then(gunzip));
     promise.then(
       function (raw) {
+        source = null;
+        release(key);
         A[key] = raw;
         /* same shape a finished XHR download leaves behind */
         e.buildDownloadProgress[key].finished = !0;
@@ -152,5 +170,17 @@ UnityLoader.instantiateInlinePayload = function (e, A) {
     }, {});
   });
 
-  return Promise.all(keys.filter(function (k) { return A[k]; }).map(function (k) { return ready[k]; }));
+  var pending = Promise.all(keys.filter(function (k) { return A[k] || ready[k]; }).map(function (k) { return ready[k]; }));
+  /* once everything is inflated the base64 strings (and their backing stores)
+     are dead weight; a page-level reference would keep them alive for the
+     lifetime of the tab */
+  pending.then(
+    function () {
+      keys.forEach(release);
+    },
+    function () {
+      keys.forEach(release);
+    }
+  );
+  return pending;
 };

@@ -24,8 +24,13 @@ TemplateData/…                   splash art, CSS, progress script
 
 1. **Re-packing** the three `.unityweb` payloads with `gzip -9`
    (same framing the originals use, so Unity's own decompression still applies).
-2. **Embedding** them as chunked base64 inside one `<script>` block
-   (`var INLINE_ASSETS = {…}`), keyed by their original build filenames.
+2. **Embedding** them as base64 in inert `<script type="text/plain">` blocks,
+   keyed by their original build filenames and read once at boot via
+   `textContent`. Deliberately *not* a JavaScript string literal: a 70 MB
+   statement has to be fully tokenised and compiled before the first line of
+   the page runs, which is both slow and memory-hungry (peaked around 670 MiB).
+   In an inert block the HTML parser hands the bytes over as plain text and the
+   largest executable script is ~160 KB.
 3. **Extending the stock loader** (`src/inline-payload.js`): `loadModule()` is
    rewritten to decode base64 → `DecompressionStream("gzip")` and schedule
    Unity's own job chain (`downloadWasmCode`, `processWasmCode`,
