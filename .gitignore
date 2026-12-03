@@ -1,0 +1,8 @@
+# Game payload caches (produced by tools/build.py from the upstream repo)
+.assets/
+# Upstream checkout (cloned by tools/build.py)
+vendor/
+# Local test artifacts
+tools/test/*.png
+tools/test/*.mp4
+node_modules/
